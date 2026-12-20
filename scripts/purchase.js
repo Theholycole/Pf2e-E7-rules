@@ -27,9 +27,12 @@ function knownFeatNames() {
 // The categories the access bands gate (featPrice prices these; class features and the rest aren't bought).
 const GATED = new Set(["class", "skill", "general", "ancestry"]);
 
+const e7Definition = (item) => (item?.flags?.[MODULE_ID]?.xp != null ? item.flags[MODULE_ID] : null);
+
 // A feat's price and what's in the way of buying it, for this actor.
 export function priceOf(item, actor) {
-    const flags = item.flags?.[MODULE_ID] ?? null;
+    // (E7 closeout: an E7 feat is one with its own XP price; a purchase record alone — an ordinary feat copied from a sheet — isn't.)
+    const flags = e7Definition(item);
     const level = item.system.level?.value ?? 0;
     const slug = item.slug ?? sluggify(item.name);
     const xp = flags?.xp ?? featPrice({ category: item.system.category, level, slug });
@@ -72,7 +75,9 @@ export function priceOf(item, actor) {
     if (band === "legendary") {
         // (Suite review 12-20: every feat the gate asked a selection for uses one — a 16th-level skill, general or ancestry feat too, as the
         // gate below applies to them — so one selection can't open a second 16+ feat of another category.)
-        const used = feats.filter((f) => f.flags?.[MODULE_ID]?.legendary || (!f.flags?.[MODULE_ID]?.xp && (f.system.level?.value ?? 0) >= 16 && GATED.has(f.system.category))).length;
+        // (E7 closeout: only what the gate itself asked a selection for — an ordinary feat at or below the cap, 16th or 17th under a high cap,
+        // uses none.)
+        const used = feats.filter((f) => (e7Definition(f) ? Boolean(e7Definition(f).legendary) : GATED.has(f.system.category) && accessBand(f.system.level?.value ?? 0) === "legendary")).length;
         if (owns("legendary-hero") <= used) problem("legendary", "needs an unused Legendary Hero selection");
     }
     return { xp, problems, codes };
@@ -123,7 +128,7 @@ export async function settle({ actorUuid, uuid, xp, allowed = [], userId }) {
     source._stats = { ...(source._stats ?? {}), compendiumSource: uuid };
     // (Suite review 12-20, reload: the feat carries its purchase while it's being paid for — "settling" until the XP is taken — so a feat left
     // half-bought by a reload or a closed client is found and named to the GMs at the next start.)
-    const mark = { state: "settling", xp, by: user.id, at: Date.now() };
+    const mark = { state: "settling", xp, by: user.id, at: Date.now(), start: before };
     source.flags = { ...(source.flags ?? {}), [MODULE_ID]: { ...(source.flags?.[MODULE_ID] ?? {}), purchase: mark } };
     let created;
     try {
@@ -160,60 +165,98 @@ export async function settle({ actorUuid, uuid, xp, allowed = [], userId }) {
     if (now !== after) {
         // (It moved, but not to what was asked: keep the feat, and tell the GMs what the sheet shows so they can set it right.)
         const note = `${actor.name}'s XP should be ${after} after buying ${item.name} (${have} − ${xp}), but the sheet shows ${now}. Check it and set it right.`;
+        let alerted = false;
         try {
-            await ChatMessage.create({ speaker: ChatMessage.getSpeaker({ actor }), whisper: ChatMessage.getWhisperRecipients("GM").map((gm) => gm.id), content: `<p><strong>E7 Rules:</strong> ${esc(note)}</p>` });
+            alerted = Boolean(await ChatMessage.create({ speaker: ChatMessage.getSpeaker({ actor }), whisper: ChatMessage.getWhisperRecipients("GM").map((gm) => gm.id), content: `<p><strong>E7 Rules:</strong> ${esc(note)}</p>` }));
         } catch (error) {
             console.error(`${MODULE_ID} | reconcile card`, error);
         }
-        await markPurchase(created, { ...mark, state: "check", before: have, after, shown: now });
-        return { ok: false, kept: true, message: `${item.name} was added, but ${note}` };
+        // (E7 closeout: an alert that didn't reach the GMs is kept to send at the next start.)
+        await markPurchase(created, { ...mark, state: "check", before: have, after, shown: now, alerted });
+        return { ok: false, kept: true, message: `${item.name} was added, but ${note}${alerted ? "" : " The GMs couldn't be told yet; they will be at the next start."}` };
     }
-    await markPurchase(created, { ...mark, state: "paid", before: have, after });
+    const recorded = await markPurchase(created, { ...mark, state: "paid", before: have, after });
     const moved = have !== before ? ` (it was ${before} when the purchase began)` : "";
     const override = overridden ? `<p><em>GM override:</em> ${esc(fresh.problems.join("; "))}.</p>` : "";
+    // (E7 closeout: what was taken, and the price beside it when a GM's override took less.)
+    const taken = have - after;
+    const priced = taken !== xp ? ` (price ${xp} XP)` : "";
     // (Suite review 12-20: a receipt that can't be posted doesn't undo a purchase that's done — the buyer is told the purchase stands.)
     let receipt = true;
     try {
         receipt = Boolean(await ChatMessage.create({
             speaker: ChatMessage.getSpeaker({ actor }),
-            content: `<p><strong>${esc(actor.name)}</strong> spent <strong>${xp} XP</strong> on @UUID[${uuid}]{${esc(item.name)}}.</p><p>XP: ${have} → ${after}${moved}</p>${override}`
+            content: `<p><strong>${esc(actor.name)}</strong> spent <strong>${taken} XP</strong> on @UUID[${uuid}]{${esc(item.name)}}${priced}.</p><p>XP: ${have} → ${after}${moved}</p>${override}`
         }));
     } catch (error) {
         console.error(`${MODULE_ID} | purchase card`, error);
         receipt = false;
     }
-    return { ok: true, receipt, message: `${actor.name} bought ${item.name} for ${xp} XP (${have} → ${after}).${receipt ? "" : " The purchase stands, but its chat receipt couldn't be posted."}` };
+    const record = recorded ? "" : ` Its purchase record couldn't be saved, so the GMs may be asked about it at the next start — it is paid.`;
+    if (!recorded) console.warn(`${MODULE_ID} | ${item.name}: paid ${have} → ${after}, but its purchase record still says settling`);
+    return { ok: true, receipt, recorded, message: `${actor.name} bought ${item.name} for ${taken} XP${priced} (${have} → ${after}).${receipt ? "" : " The purchase stands, but its chat receipt couldn't be posted."}${record}` };
 }
 
+// (E7 closeout: true only when each feat shows the new record afterwards — a veto or a throw leaves the old one, and the caller says so.)
 async function markPurchase(created, purchase) {
     try {
         for (const feat of created) await feat.update?.({ [`flags.${MODULE_ID}.purchase`]: purchase });
     } catch (error) {
         console.error(`${MODULE_ID} | marking a purchase ${purchase.state}`, error);
     }
+    return created.every((feat) => feat.flags?.[MODULE_ID]?.purchase?.state === purchase.state);
 }
 
-// (Suite review 12-20, reload: at the active GM's start, any feat still marked "settling" a minute after its purchase began — a reload or a
-// closed client between adding the feat and taking its XP, or an undo that couldn't remove it — named to the GMs once, then marked reported.)
-export async function checkUnsettled({ actors = game.actors ?? [], now = Date.now() } = {}) {
+// (Suite review 12-20 and E7 closeout, reload: at the active GM's start, each feat whose purchase is still "settling" a minute after it began —
+// a reload or closed client between adding it and taking its XP, an undo that couldn't remove it, or a paid purchase whose record couldn't
+// be saved — and each "check" whose alert didn't reach the GMs, named to the GMs privately. Only a delivered alert marks them reported; a
+// purchase still inside its minute is looked at again once the minute is up.)
+const GRACE = 60000;
+let rescan = null;
+let rescanDue = 0;
+export async function checkUnsettled({ actors = game.actors ?? [], now = Date.now(), schedule = setTimeout } = {}) {
     if (!(game.users?.activeGM?.isSelf || game.users?.activeGM?.id === game.user?.id)) return [];
     const found = [];
+    let soonest = null;
     for (const actor of actors) {
         if (actor?.type !== "character") continue;
         for (const feat of actor.itemTypes?.feat ?? []) {
             const purchase = feat.flags?.[MODULE_ID]?.purchase;
-            if (purchase?.state === "settling" && now - (purchase.at ?? 0) > 60000) found.push({ actor, feat, purchase });
+            if (purchase?.state === "check" && purchase.alerted === false) found.push({ actor, feat, purchase });
+            else if (purchase?.state === "settling") {
+                const due = (purchase.at ?? 0) + GRACE;
+                if (now >= due) found.push({ actor, feat, purchase });
+                else soonest = Math.min(soonest ?? due, due);
+            }
         }
     }
+    if (soonest != null && (!rescan || rescanDue < now)) {
+        rescanDue = soonest + 1000;
+        rescan = schedule(() => { rescan = null; checkUnsettled({ schedule }).catch((error) => console.error(`${MODULE_ID} | checking purchases`, error)); }, soonest - now + 1000);
+    }
     if (!found.length) return found;
-    const lines = found.map(({ actor, feat, purchase }) => `${esc(actor.name)}: ${esc(feat.name)} is on the sheet, but its purchase (${purchase.xp} XP) was interrupted — check the XP; take it or remove the feat.`);
+    const lines = found.map(({ actor, feat, purchase }) => {
+        const who = `${esc(actor.name)}: ${esc(feat.name)}`;
+        if (purchase.state === "check") return `${who} — its XP should have gone ${purchase.before} → ${purchase.after} (price ${purchase.xp}), but the sheet showed ${purchase.shown}. Check it and set it right.`;
+        const shows = actor.system?.details?.xp?.value;
+        return `${who} is on the sheet, but its ${purchase.xp} XP purchase didn't finish recording — it may or may not be paid (XP was ${purchase.start ?? "?"} when it began, ${shows ?? "?"} now). Check the XP and look for its receipt before taking XP or removing the feat.`;
+    });
+    let delivered = false;
     try {
-        await ChatMessage.create({ speaker: { alias: "E7 Rules" }, whisper: ChatMessage.getWhisperRecipients("GM").map((gm) => gm.id), content: `<p><strong>E7 Rules:</strong> purchases to check:</p><ul>${lines.map((line) => `<li>${line}</li>`).join("")}</ul>` });
+        delivered = Boolean(await ChatMessage.create({ speaker: { alias: "E7 Rules" }, whisper: ChatMessage.getWhisperRecipients("GM").map((gm) => gm.id), content: `<p><strong>E7 Rules:</strong> purchases to check:</p><ul>${lines.map((line) => `<li>${line}</li>`).join("")}</ul>` }));
     } catch (error) {
         console.error(`${MODULE_ID} | unsettled purchases`, error);
-        return found;
     }
-    for (const { feat, purchase } of found) await markPurchase([feat], { ...purchase, state: "reported" });
+    if (!delivered) return found;
+    const unsaved = [];
+    for (const { feat, purchase } of found) if (!(await markPurchase([feat], { ...purchase, state: "reported", was: purchase.state }))) unsaved.push(feat.name);
+    if (unsaved.length) {
+        try {
+            await ChatMessage.create({ speaker: { alias: "E7 Rules" }, whisper: ChatMessage.getWhisperRecipients("GM").map((gm) => gm.id), content: `<p><strong>E7 Rules:</strong> couldn't record ${esc(unsaved.join(", "))} as checked — this notice may come again at the next start.</p>` });
+        } catch (error) {
+            console.error(`${MODULE_ID} | unsettled purchases`, error);
+        }
+    }
     return found;
 }
 

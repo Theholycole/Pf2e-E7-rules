@@ -141,7 +141,7 @@ test("receipts: a purchase stands when its receipt can't be posted, and says so;
     w.state.xp = 600;
     const r = await settle({ actorUuid: "Actor.hero", uuid: "Swing", xp: 500, allowed: [], userId: "p" });
     assert.deepEqual([r.ok, r.receipt], [true, true]);
-    assert.deepEqual({ ...w.feats[0].flags[MOD].purchase, at: 0 }, { state: "paid", xp: 500, by: "p", at: 0, before: 600, after: 100 });
+    assert.deepEqual({ ...w.feats[0].flags[MOD].purchase, at: 0 }, { state: "paid", xp: 500, by: "p", at: 0, start: 600, before: 600, after: 100 });
 });
 
 test("the buyer is the character the dialog showed, even if the selection changes before it's settled", async () => {
@@ -167,17 +167,127 @@ test("reload: a feat left settling (added, XP not taken) is named to the GMs onc
     const fresh = { ...feat("Lunge", { level: 2 }), id: "f", flags: { [MOD]: { purchase: { state: "settling", xp: 500, by: "p", at: 100000 } } } };
     w.feats.push(stuck, fresh);
     game.users.activeGM = { id: "gm2", isSelf: false };
-    assert.deepEqual(await checkUnsettled({ actors: [w.actor], now: 120000 }), []);
+    assert.deepEqual(await checkUnsettled({ actors: [w.actor], now: 120000, schedule: () => 1 }), []);
     game.user = gm;
     game.users.activeGM = gm;
     const before = cards.length;
-    const found = await checkUnsettled({ actors: [w.actor], now: 120000 });
+    const found = await checkUnsettled({ actors: [w.actor], now: 120000, schedule: () => 1 });
     assert.deepEqual(found.map((each) => each.feat.name), ["Swing"]);
     assert.equal(cards.length, before + 1);
     assert.deepEqual(cards.at(-1).whisper, ["gm"]);
-    assert.match(cards.at(-1).content, /Hero: Swing is on the sheet, but its purchase \(500 XP\) was interrupted/);
+    assert.match(cards.at(-1).content, /Hero: Swing is on the sheet, but its 500 XP purchase didn't finish recording — it may or may not be paid .*Check the XP and look for its receipt before taking XP or removing the feat/);
     assert.equal(stuck.flags[MOD].purchase.state, "reported");
-    assert.deepEqual(await checkUnsettled({ actors: [w.actor], now: 120000 }), []);
+    assert.deepEqual(await checkUnsettled({ actors: [w.actor], now: 120000, schedule: () => 1 }), []);
     game.user = player;
     game.users.activeGM = null;
+});
+
+// (E7 closeout) Records that match the writes, alerts that wait until delivered, a quick reload looked at again, high caps, copied feats, the
+// amount an override actually took.
+const asGM = () => { game.user = gm; game.users.activeGM = gm; };
+const asPlayer = () => { game.user = player; game.users.activeGM = null; };
+const markable = (w, veto) => { const create = w.actor.createEmbeddedDocuments; w.actor.createEmbeddedDocuments = async (...args) => { const made = await create(...args); for (const f of made) { const update = f.update; f.update = async (change) => { if (veto === "throw") throw new Error("record veto"); if (veto === "ignore") return f; return update.call(f, change); }; } return made; }; };
+
+test("a paid purchase whose record can't be saved: it stands, says so, and the next start's alert says payment is uncertain — check before charging", async () => {
+    for (const veto of ["throw", "ignore"]) {
+        const swing = feat("Swing", { level: 2 });
+        const w = hero({ xp: 600 });
+        markable(w, veto);
+        globalThis.fromUuid = async (id) => (id === "Actor.hero" ? w.actor : swing);
+        const r = await settle({ actorUuid: "Actor.hero", uuid: "Swing", xp: 500, allowed: [], userId: "p" });
+        assert.deepEqual([r.ok, r.recorded, w.state.xp, w.feats.length, w.feats[0].flags[MOD].purchase.state], [true, false, 100, 1, "settling"], veto);
+        assert.match(r.message, /purchase record couldn't be saved.*it is paid/);
+        asGM();
+        const before = cards.length;
+        await checkUnsettled({ actors: [w.actor], now: Date.now() + 61000, schedule: () => 1 });
+        const alert = cards.slice(before).find((card) => /purchases to check/.test(card.content));
+        assert.match(alert.content, /may or may not be paid \(XP was 600 when it began, 100 now\)\. Check the XP and look for its receipt before taking XP/);
+        assert.doesNotMatch(alert.content, /take it or remove/);
+        // (Its reported mark can't be saved either: the GMs are told the notice may come again.)
+        assert.match(cards.at(-1).content, /couldn't record Swing as checked — this notice may come again/);
+        assert.equal(cards.length, before + 2);
+        asPlayer();
+    }
+});
+
+test("alerts wait until delivered: a vetoed alert keeps settling (and a vetoed reconcile alert keeps check) for the next start, which sends one; the one after sends none", async () => {
+    const swing = feat("Swing", { level: 2 });
+    const w = hero({ xp: 600, owned: [] });
+    w.actor.update = async () => { w.state.xp = 350; return w.actor; };
+    globalThis.fromUuid = async (id) => (id === "Actor.hero" ? w.actor : swing);
+    const create = ChatMessage.create;
+    ChatMessage.create = async () => null;
+    const r = await settle({ actorUuid: "Actor.hero", uuid: "Swing", xp: 500, allowed: [], userId: "p" });
+    assert.deepEqual([r.kept, w.feats[0].flags[MOD].purchase.state, w.feats[0].flags[MOD].purchase.alerted], [true, "check", false]);
+    assert.match(r.message, /The GMs couldn't be told yet/);
+    const stuck = { ...feat("Lunge", { level: 2 }), id: "l", async update(change) { for (const [k, v] of Object.entries(change)) setProperty(this, k, v); } };
+    stuck.flags = { [MOD]: { purchase: { state: "settling", xp: 300, by: "p", at: 0, start: 900 } } };
+    w.feats.push(stuck);
+    asGM();
+    await checkUnsettled({ actors: [w.actor], now: 120000, schedule: () => 1 });
+    assert.deepEqual(w.feats.map((f) => f.flags[MOD].purchase.state), ["check", "settling"]);
+    ChatMessage.create = create;
+    const before = cards.length;
+    const found = await checkUnsettled({ actors: [w.actor], now: 120000, schedule: () => 1 });
+    assert.equal(found.length, 2);
+    assert.equal(cards.length, before + 1);
+    assert.match(cards.at(-1).content, /should have gone 600 → 100 \(price 500\), but the sheet showed 350/);
+    assert.deepEqual(w.feats.map((f) => [f.flags[MOD].purchase.state, f.flags[MOD].purchase.was]), [["reported", "check"], ["reported", "settling"]]);
+    assert.deepEqual(await checkUnsettled({ actors: [w.actor], now: 120000, schedule: () => 1 }), []);
+    assert.equal(cards.length, before + 1);
+    asPlayer();
+});
+
+test("a quick reload: a purchase only seconds old is looked at again once its minute is up — reported if still settling, not if it settled", async () => {
+    for (const settles of [false, true]) {
+        const w = hero();
+        const stuck = { ...feat("Swing", { level: 2 }), id: "s", async update(change) { for (const [k, v] of Object.entries(change)) setProperty(this, k, v); } };
+        const at = Date.now() - 10000;
+        stuck.flags = { [MOD]: { purchase: { state: "settling", xp: 300, by: "p", at, start: 600 } } };
+        w.feats.push(stuck);
+        asGM();
+        let later = null, delay = null;
+        const before = cards.length;
+        assert.deepEqual(await checkUnsettled({ actors: [w.actor], now: at + 10000, schedule: (fn, ms) => { later = fn; delay = ms; return 1; } }), []);
+        assert.equal(cards.length, before);
+        assert.ok(delay > 49000 && delay <= 52000, String(delay));
+        if (settles) stuck.flags[MOD].purchase.state = "paid";
+        globalThis.game.actors = [w.actor];
+        const realNow = Date.now;
+        Date.now = () => at + 62000;
+        try { later(); await new Promise((resolve) => setTimeout(resolve, 10)); } finally { Date.now = realNow; delete globalThis.game.actors; }
+        assert.equal(cards.length, before + (settles ? 0 : 1), String(settles));
+        assert.equal(stuck.flags[MOD].purchase.state, settles ? "paid" : "reported");
+        asPlayer();
+    }
+});
+
+test("a high cap: an ordinary 16th- or 17th-level feat at or below it needs no selection and uses none", () => {
+    const access = [feat("Veteran Hero", { xp: 250 }), feat("Exceptional Hero", { xp: 500 }), feat("Legendary Hero", { xp: 500, max: 99 })];
+    const skill16 = feat("Legendary Skill", { level: 16, category: "skill" }), class18 = feat("Huge Swing", { level: 18 });
+    for (const capLevel of [16, 17]) {
+        settings.capLevel = capLevel;
+        const lvl = { xp: 9000, level: capLevel };
+        assert.deepEqual(codes(skill16, hero(lvl).actor), [], `cap ${capLevel}`);
+        assert.deepEqual(codes(class18, hero({ ...lvl, owned: [...access, skill16] }).actor), [], `cap ${capLevel}`);
+    }
+    settings.capLevel = 7;
+    assert.deepEqual(codes(class18, hero({ owned: [...access, skill16] }).actor), ["legendary"]);
+});
+
+test("an ordinary feat copied from a sheet (only a purchase record on it) is still checked for its class, prerequisites and access", () => {
+    const copied = feat("Arcane Thing", { level: 16, traits: ["wizard"], prerequisites: ["Power Attack"] });
+    copied.flags = { [MOD]: { purchase: { state: "paid", xp: 750 } } };
+    assert.deepEqual(codes(copied, hero().actor), ["class", "prerequisite:power attack", "legendary"]);
+    assert.equal(priceOf(copied, hero().actor).xp, 750);
+});
+
+test("a GM's override that takes less than the price: the receipt and the message say what was taken, with the price beside it", async () => {
+    const swing = feat("Swing", { level: 2 });
+    const w = hero({ xp: 100 });
+    globalThis.fromUuid = async (id) => (id === "Actor.hero" ? w.actor : swing);
+    const r = await settle({ actorUuid: "Actor.hero", uuid: "Swing", xp: 500, allowed: ["xp"], userId: "gm" });
+    assert.equal(r.ok, true);
+    assert.match(cards.at(-1).content, /spent <strong>100 XP<\/strong> on .*\{Swing\} \(price 500 XP\)\./);
+    assert.match(r.message, /bought Swing for 100 XP \(price 500 XP\) \(100 → 0\)/);
 });

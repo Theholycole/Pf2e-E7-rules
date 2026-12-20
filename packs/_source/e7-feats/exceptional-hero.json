@@ -33,7 +33,7 @@
       ]
     },
     "description": {
-      "value": "<p>You can select class feats of up to 15th level for which you otherwise qualify.</p><p><strong>Cost</strong> 500 XP (E7)</p>",
+      "value": "<p>You can spend XP to buy class, skill, general, and ancestry feats above your campaign’s level cap, up to 15th level. You must meet each feat’s other prerequisites.</p><p><strong>Cost</strong> 500 XP (E7)</p>",
       "gm": ""
     },
     "publication": {

@@ -33,7 +33,7 @@
       ]
     },
     "description": {
-      "value": "<p>This gives you access to <strong>one</strong> class feat of 16th level or higher, which you must buy separately. Select Legendary Hero again for each additional class feat of 16th level or higher. Master Spellcasting Advancement and Apex Spellcasting each use a Legendary Hero selection of their own.</p><p><strong>Special</strong> You can select this feat more than once.</p><p><strong>Cost</strong> 500 XP (E7)</p>",
+      "value": "<p>Each time you select Legendary Hero, you gain access to <strong>one</strong> class, skill, general, or ancestry feat of 16th level or higher that exceeds your campaign’s level cap. You must buy that feat separately with XP and meet its other prerequisites. Ordinary feats at or below the cap don’t use a selection. Master Spellcasting Advancement and Apex Spellcasting each use a Legendary Hero selection of their own.</p><p><strong>Special</strong> You can select this feat more than once.</p><p><strong>Cost</strong> 500 XP (E7)</p>",
       "gm": ""
     },
     "publication": {
