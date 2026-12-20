@@ -249,7 +249,13 @@ export async function checkUnsettled({ actors = game.actors ?? [], now = Date.no
     }
     if (!delivered) return found;
     const unsaved = [];
-    for (const { feat, purchase } of found) if (!(await markPurchase([feat], { ...purchase, state: "reported", was: purchase.state }))) unsaved.push(feat.name);
+    // (E7 verify: the feat as it is now — a purchase that finished (paid) or changed (check) while the alert was on its way keeps its newer record.)
+    for (const { actor, feat, purchase } of found) {
+        const current = typeof actor.items?.get === "function" ? actor.items.get(feat.id) : feat;
+        const now = current?.flags?.[MODULE_ID]?.purchase;
+        if (now?.state !== purchase.state || now?.at !== purchase.at || (now.state === "check" && now.alerted !== false)) continue;
+        if (!(await markPurchase([current], { ...now, state: "reported", was: now.state }))) unsaved.push(feat.name);
+    }
     if (unsaved.length) {
         try {
             await ChatMessage.create({ speaker: { alias: "E7 Rules" }, whisper: ChatMessage.getWhisperRecipients("GM").map((gm) => gm.id), content: `<p><strong>E7 Rules:</strong> couldn't record ${esc(unsaved.join(", "))} as checked — this notice may come again at the next start.</p>` });
@@ -297,7 +303,7 @@ export function registerPurchases() {
         const result = senderId && data.userId !== senderId
             ? refused("E7 Rules: that request didn't come from its buyer.")
             : await serial(data.actorUuid, () => settle({ ...data, userId })).catch((error) => refused(`E7 Rules: ${error.message}. Check the character before trying again.`));
-        game.socket.emit(CHANNEL, { type: "result", id: data.id, to: userId, ok: result.ok, receipt: result.receipt, message: result.message });
+        game.socket.emit(CHANNEL, { type: "result", id: data.id, to: userId, ok: result.ok, receipt: result.receipt, recorded: result.recorded, message: result.message });
     });
 }
 
@@ -325,7 +331,7 @@ export async function buy(uuid) {
         });
         if (!ok) return;
         const result = await request({ actorUuid: actor.uuid, actorName: actor.name, uuid, xp, allowed: codes, userId: game.user.id });
-        ui.notifications[result.ok && result.receipt !== false ? "info" : "warn"](result.message);
+        ui.notifications[result.ok && result.receipt !== false && result.recorded !== false ? "info" : "warn"](result.message);
         return result;
     } finally {
         open.delete(actor.uuid);

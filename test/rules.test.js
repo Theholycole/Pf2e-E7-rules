@@ -291,3 +291,59 @@ test("a GM's override that takes less than the price: the receipt and the messag
     assert.match(cards.at(-1).content, /spent <strong>100 XP<\/strong> on .*\{Swing\} \(price 500 XP\)\./);
     assert.match(r.message, /bought Swing for 100 XP \(price 500 XP\) \(100 → 0\)/);
 });
+
+// (E7 verify) A purchase that finishes, is reconciled or is removed while its alert is on the way keeps what happened to it; only the same
+// still-outstanding record becomes reported. A remote result carries recorded, and an unrecorded purchase warns even with its receipt.
+test("the alert marks only the record it reported: a payment, a reconcile or a removal during delivery keeps its newer state, and the next scan is silent", async () => {
+    for (const change of ["paid", "check", "removed", "same"]) {
+        const w = hero({ xp: 600 });
+        const stuck = { ...feat("Swing", { level: 2 }), id: "s", async update(c) { for (const [k, v] of Object.entries(c)) setProperty(this, k, v); } };
+        stuck.flags = { [MOD]: { purchase: { state: "settling", xp: 500, by: "p", at: 0, start: 600 } } };
+        w.feats.push(stuck);
+        w.actor.items = { get: (id) => w.feats.find((f) => f.id === id) };
+        asGM();
+        const create = ChatMessage.create;
+        ChatMessage.create = async (m) => {
+            if (change === "paid") stuck.flags[MOD].purchase = { ...stuck.flags[MOD].purchase, state: "paid", before: 600, after: 100 };
+            if (change === "check") stuck.flags[MOD].purchase = { ...stuck.flags[MOD].purchase, state: "check", before: 600, after: 100, shown: 350, alerted: true };
+            if (change === "removed") w.feats.splice(w.feats.indexOf(stuck), 1);
+            return create(m);
+        };
+        await checkUnsettled({ actors: [w.actor], now: 120000, schedule: () => 1 });
+        ChatMessage.create = create;
+        assert.equal(stuck.flags[MOD].purchase.state, { paid: "paid", check: "check", removed: "settling", same: "reported" }[change], change);
+        const before = cards.length;
+        assert.deepEqual(await checkUnsettled({ actors: [w.actor], now: 120000, schedule: () => 1 }), [], change);
+        assert.equal(cards.length, before);
+        asPlayer();
+    }
+});
+
+test("a player's purchase answered over the socket carries recorded; an unrecorded one warns even with its receipt", async () => {
+    const w = hero({ xp: 600 });
+    let handler;
+    const sent = [];
+    game.socket = { emit: (_, data) => sent.push(data), on: (_, fn) => { handler = fn; } };
+    const { registerPurchases } = await import("../scripts/purchase.js");
+    registerPurchases();
+    game.user = { ...player, character: w.actor };
+    game.users.activeGM = { id: "gm", name: "GM", isSelf: false };
+    notes.length = 0;
+    const pending = buy("Swing");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    handler({ type: "result", id: sent[0].id, to: game.user.id, ok: true, receipt: true, recorded: false, message: "bought; record unsaved" }, "gm");
+    const r = await pending;
+    assert.equal(r.recorded, false);
+    assert.deepEqual(notes.at(-1), ["warn", "bought; record unsaved"]);
+    // (The settling side forwards it.)
+    game.user = gm;
+    game.users.activeGM = gm;
+    const swing = feat("Swing", { level: 2 });
+    markable(w, "throw");
+    globalThis.fromUuid = async (id) => (id === "Actor.hero" ? w.actor : swing);
+    sent.length = 0;
+    await handler({ type: "buy", id: "x", actorUuid: "Actor.hero", actorName: "Hero", uuid: "Swing", xp: 500, allowed: [], userId: "p" }, "p");
+    assert.deepEqual([sent[0].ok, sent[0].receipt, sent[0].recorded], [true, true, false]);
+    asPlayer();
+    game.socket = { emit() {}, on() {} };
+});
