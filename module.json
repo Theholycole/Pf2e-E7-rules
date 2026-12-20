@@ -10,6 +10,7 @@
   "authors": [{ "name": "TheHolyCole" }],
   "relationships": { "systems": [{ "id": "pf2e", "type": "system", "compatibility": { "minimum": "7.0.0" } }] },
   "esmodules": ["scripts/main.js"],
+  "socket": true,
   "packs": [
     {
       "name": "e7-feats",

@@ -5,6 +5,7 @@ Cole's E7 home rule for Pathfinder 2e: characters stop leveling at 7th level, an
 - **E7 Feats compendium:** Veteran, Exceptional and Legendary Hero; Something of an Expert; Ability Training and Advancement; Expanded Spell Knowledge and Caster Stamina; the Expert, Master and Apex Spellcasting line; Veteran Class Feature; Legendary Training.
 - **E7 Feats tab** in the compendium browser (off until the GM turns on "Show the E7 Feats tab" in the module settings): every feat a capped character can buy, priced in XP. Filter to E7 feats, sort by XP, and buy with the ★ button.
 - **Buy with XP** takes the XP from the selected character (or your assigned one), adds the feat, and posts a chat card. It checks the XP, the level cap, the access feats (Veteran Hero to 10th, Exceptional Hero to 15th, a Legendary Hero selection per 16th+ feat) and how many times a feat can be taken. A GM can override.
+- **Purchases are settled by the GM.** After you confirm, the active GM's client checks the character again (XP, price, the rules) and adds the feat before taking the XP. If anything changed or a step fails, nothing is spent and no card is posted. Purchases for one character go one at a time, so two people can't spend the same XP. With no GM logged in, the buyer's own client settles it the same way. A GM override covers only what the dialog showed.
 
 Prices follow *E7 XP Costs — Draft v2*. The GM can change them in the module settings (JSON) along with the strong-feat list.
 

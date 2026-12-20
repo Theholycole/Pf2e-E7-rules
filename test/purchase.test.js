@@ -1,0 +1,160 @@
+// Buy with XP: fault and overlap tests for the purchase flow (scripts/purchase.js), with Foundry mocked.
+import test from "node:test";
+import assert from "node:assert/strict";
+
+const MOD = "pf2e-e7-rules";
+let sockets = [];
+globalThis.Hooks = { on() {}, once() {} };
+globalThis.CONFIG = { PF2E: { classTraits: {} } };
+globalThis.canvas = { tokens: { controlled: [] } };
+const notes = [];
+globalThis.ui = { notifications: { warn: (m) => notes.push(["warn", m]), error: (m) => notes.push(["error", m]), info: (m) => notes.push(["info", m]) } };
+let ids = 0;
+globalThis.foundry = { utils: { randomID: () => `r${++ids}`, escapeHTML: (s) => s }, applications: { api: { DialogV2: { confirm: async () => true } } } };
+const { buy, settle, serial } = await import("../scripts/purchase.js");
+
+function world({ xp = 500, price = 300, gm = false, create, update } = {}) {
+    const feats = [];
+    const cards = [];
+    const state = { xp };
+    const actor = {
+        uuid: "Actor.buyer", type: "character", name: "Buyer", img: "", level: 7, isOwner: true, class: { slug: "fighter" },
+        system: { details: { xp: { get value() { return state.xp; } } } },
+        itemTypes: { feat: feats },
+        testUserPermission: () => true,
+        async createEmbeddedDocuments(_, rows) {
+            if (create) { const r = await create(rows); if (r !== undefined) return r; }
+            const made = rows.map((r, i) => ({ ...r, id: `i${feats.length + i}` }));
+            feats.push(...made);
+            return made;
+        },
+        async update(change) {
+            if (update) { const r = await update(change); if (r !== undefined) return r; }
+            state.xp = change["system.details.xp.value"];
+            return actor;
+        },
+        async deleteEmbeddedDocuments(_, gone) {
+            for (const id of gone) feats.splice(feats.findIndex((f) => f.id === id), 1);
+        }
+    };
+    const user = { id: "u1", name: gm ? "GM" : "Player", isGM: gm, character: actor, isSelf: true };
+    const feat = (slug) => ({ name: slug, slug, system: { level: { value: 1 } }, flags: { [MOD]: { xp: price } }, toObject: () => ({ name: slug, slug, system: {} }) });
+    globalThis.game = {
+        user, users: { get: (id) => (id === user.id ? user : null), activeGM: gm ? user : null },
+        settings: { get: (_, k) => ({ showTab: true, requireCap: true, capLevel: 7 })[k] },
+        packs: [], socket: { emit: (c, d) => sockets.push(d), on() {} }
+    };
+    globalThis.fromUuid = async (id) => (id === actor.uuid ? actor : feat(id));
+    globalThis.ChatMessage = { getSpeaker: () => ({}), create: async (m) => cards.push(m) };
+    return { actor, state, feats, cards, user };
+}
+
+test("a plain purchase adds the feat, then takes the XP, with one card", async () => {
+    const w = world();
+    const r = await buy("power-attack");
+    assert.equal(r.ok, true);
+    assert.equal(w.state.xp, 200);
+    assert.equal(w.feats.length, 1);
+    assert.equal(w.cards.length, 1);
+    assert.match(w.cards[0].content, /500 → 200/);
+});
+
+test("a refused or empty feat creation spends nothing and posts no card", async () => {
+    for (const create of [async () => { throw new Error("refused"); }, async () => []]) {
+        const w = world({ create });
+        const r = await buy("a");
+        assert.equal(r.ok, false);
+        assert.equal(w.state.xp, 500);
+        assert.equal(w.feats.length, 0);
+        assert.equal(w.cards.length, 0);
+        assert.match(r.message, /Nothing was spent/);
+    }
+});
+
+test("a refused XP change removes the feat again", async () => {
+    for (const update of [async () => { throw new Error("locked"); }, async () => null]) {
+        const w = world({ update });
+        const r = await buy("a");
+        assert.equal(r.ok, false);
+        assert.equal(w.state.xp, 500);
+        assert.equal(w.feats.length, 0);
+        assert.equal(w.cards.length, 0);
+    }
+});
+
+test("XP awarded while the dialog is open is kept", async () => {
+    const w = world();
+    foundry.applications.api.DialogV2.confirm = async () => { w.state.xp += 100; return true; };
+    const r = await buy("a");
+    foundry.applications.api.DialogV2.confirm = async () => true;
+    assert.equal(r.ok, true);
+    assert.equal(w.state.xp, 300);
+});
+
+test("two dialogs for one character on one client: the second is refused before it opens", async () => {
+    const w = world();
+    const [a, b] = await Promise.all([buy("a"), buy("b")]);
+    assert.equal(a.ok, true);
+    assert.notEqual(b?.ok, true);
+    assert.ok(notes.some(([, m]) => /already open/.test(m)));
+    assert.equal(w.state.xp, 200);
+    assert.equal(w.feats.length, 1);
+});
+
+test("two confirmed buyers (two clients) settled in turn: the second can't spend the same XP", async () => {
+    const w = world({ gm: true });
+    const one = { actorUuid: w.actor.uuid, uuid: "a", xp: 300, allowed: [], userId: "u1" };
+    const two = { ...one, uuid: "b" };
+    const [a, b] = await Promise.all([serial(w.actor.uuid, () => settle(one)), serial(w.actor.uuid, () => settle(two))]);
+    assert.equal(a.ok, true);
+    assert.equal(b.ok, false);
+    assert.match(b.message, /has 200 XP, needs 300/);
+    assert.equal(w.state.xp, 200);
+    assert.equal(w.feats.length, 1);
+    assert.equal(w.cards.length, 1);
+});
+
+test("the same feat confirmed twice is granted once", async () => {
+    const w = world({ xp: 1000, gm: true });
+    const req = { actorUuid: w.actor.uuid, uuid: "a", xp: 300, allowed: [], userId: "u1" };
+    const [a, b] = await Promise.all([serial(w.actor.uuid, () => settle(req)), serial(w.actor.uuid, () => settle(req))]);
+    assert.deepEqual([a.ok, b.ok], [true, false]);
+    assert.match(b.message, /already has a/);
+    assert.equal(w.state.xp, 700);
+    assert.equal(w.feats.length, 1);
+});
+
+test("a GM override covers only what the GM saw; anything new refuses", async () => {
+    const w = world({ xp: 100, gm: true });
+    const saw = ["Buyer has 100 XP, needs 300"];
+    const ok = await settle({ actorUuid: w.actor.uuid, uuid: "a", xp: 300, allowed: saw, userId: "u1" });
+    assert.equal(ok.ok, true);
+    assert.equal(w.state.xp, 0);
+    assert.match(w.cards[0].content, /GM override/);
+    const again = await settle({ actorUuid: w.actor.uuid, uuid: "a", xp: 300, allowed: saw, userId: "u1" });
+    assert.equal(again.ok, false);
+    assert.equal(w.feats.length, 1);
+});
+
+test("a changed price refuses", async () => {
+    const w = world();
+    const r = await settle({ actorUuid: w.actor.uuid, uuid: "a", xp: 250, allowed: [], userId: "u1" });
+    assert.equal(r.ok, false);
+    assert.match(r.message, /now costs 300 XP/);
+    assert.equal(w.state.xp, 500);
+});
+
+test("a player with a GM logged in asks the GM over the socket", async () => {
+    const w = world();
+    game.users.activeGM = { id: "gm", name: "GM", isSelf: false };
+    sockets = [];
+    const pending = buy("a");
+    await new Promise((r) => setTimeout(r, 0));
+    assert.equal(sockets.length, 1);
+    assert.equal(sockets[0].type, "buy");
+    assert.equal(sockets[0].userId, "u1");
+    assert.equal(w.state.xp, 500);
+    game.users.activeGM = null;
+    // (the reply path is covered live; here the request is left unanswered and the test ends)
+    pending.catch(() => {});
+});
