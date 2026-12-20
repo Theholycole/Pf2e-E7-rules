@@ -4,7 +4,7 @@
   "type": "module",
   "scripts": {
     "build": "node tools/feats.mjs && node tools/build-packs.mjs",
-    "test": "node --test --test-force-exit test/*.test.js"
+    "test": "node --test test/*.test.js"
   },
   "devDependencies": {
     "classic-level": "^1.4.1"

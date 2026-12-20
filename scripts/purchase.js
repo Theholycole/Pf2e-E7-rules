@@ -30,43 +30,47 @@ export function priceOf(item, actor) {
     const level = item.system.level?.value ?? 0;
     const slug = item.slug ?? sluggify(item.name);
     const xp = flags?.xp ?? featPrice({ category: item.system.category, level, slug });
+    // (Each problem has a stable code beside its words: a GM override is checked against the codes, so a wording change or a new XP total
+    // for the same shortfall doesn't refuse it.)
     const problems = [];
-    if (xp == null) return { xp, problems: ["this feat can't be bought with XP"] };
-    if (!actor) return { xp, problems };
+    const codes = [];
+    const problem = (code, words) => { codes.push(code); problems.push(words); };
+    if (xp == null) return { xp, problems: ["this feat can't be bought with XP"], codes: ["no-price"] };
+    if (!actor) return { xp, problems, codes };
     const feats = actor.itemTypes.feat;
     const owns = (s) => feats.filter((f) => f.slug === s).length;
     const have = actor.system.details.xp.value;
-    if (game.settings.get(MODULE_ID, "requireCap") && actor.level < cap()) problems.push(`${actor.name} is below the level cap (${cap()})`);
-    if (have < xp) problems.push(`${actor.name} has ${have} XP, needs ${xp}`);
+    if (game.settings.get(MODULE_ID, "requireCap") && actor.level < cap()) problem("below-cap", `${actor.name} is below the level cap (${cap()})`);
+    if (have < xp) problem("xp", `${actor.name} has ${have} XP, needs ${xp}`);
     const max = item.system.maxTakable ?? 1;
-    if (owns(slug) >= max) problems.push(max === 1 ? `${actor.name} already has ${item.name}` : `${actor.name} already has ${item.name} ${max} times`);
-    for (const required of flags?.requires ?? []) if (!owns(required)) problems.push(`needs ${required.replace(/-/g, " ")}`);
+    if (owns(slug) >= max) problem("owned", max === 1 ? `${actor.name} already has ${item.name}` : `${actor.name} already has ${item.name} ${max} times`);
+    for (const required of flags?.requires ?? []) if (!owns(required)) problem(`requires:${required}`, `needs ${required.replace(/-/g, " ")}`);
     // E7 balance rule (2026-11-12): a character benefits from only one Resiliency archetype feat (their HP-per-level limits are waived).
     if (/-resiliency$/.test(slug)) {
         const other = feats.find((f) => /-resiliency$/.test(f.slug ?? ""));
-        if (other) problems.push(`${actor.name} already has a Resiliency feat (${other.name}); E7 allows only one`);
+        if (other) problem("resiliency", `${actor.name} already has a Resiliency feat (${other.name}); E7 allows only one`);
     }
     // A class feat is for its class (an archetype feat for anyone with the dedication, which its prerequisites name).
     const traits = item.system.traits?.value ?? [];
     const classTraits = traits.filter((t) => t in (CONFIG.PF2E.classTraits ?? {}));
     if (!flags && item.system.category === "class" && !traits.includes("archetype") && classTraits.length && !classTraits.includes(actor.class?.slug)) {
-        problems.push(`${item.name} is a ${classTraits.join("/")} feat`);
+        problem("class", `${item.name} is a ${classTraits.join("/")} feat`);
     }
     // Prerequisites that name a feat: the character must have it.
     for (const { value } of item.system.prerequisites?.value ?? []) {
         const name = String(value ?? "").trim();
         if (flags || !name || !knownFeatNames().has(name.toLowerCase())) continue;
-        if (!feats.some((f) => f.name.toLowerCase() === name.toLowerCase())) problems.push(`needs ${name}`);
+        if (!feats.some((f) => f.name.toLowerCase() === name.toLowerCase())) problem(`prerequisite:${name.toLowerCase()}`, `needs ${name}`);
     }
     // Access feats: Veteran Hero to 10th, Exceptional Hero to 15th, a Legendary Hero selection for each feat of 16th level or higher.
     const band = flags ? (flags.legendary ? "legendary" : null) : accessBand(level);
-    if (band === "veteran" && !owns("veteran-hero")) problems.push("needs Veteran Hero");
-    if (band === "exceptional" && !owns("exceptional-hero")) problems.push("needs Exceptional Hero");
+    if (band === "veteran" && !owns("veteran-hero")) problem("veteran", "needs Veteran Hero");
+    if (band === "exceptional" && !owns("exceptional-hero")) problem("exceptional", "needs Exceptional Hero");
     if (band === "legendary") {
         const used = feats.filter((f) => f.flags?.[MODULE_ID]?.legendary || (!f.flags?.[MODULE_ID] && (f.system.level?.value ?? 0) >= 16 && f.system.category === "class")).length;
-        if (owns("legendary-hero") <= used) problems.push("needs an unused Legendary Hero selection");
+        if (owns("legendary-hero") <= used) problem("legendary", "needs an unused Legendary Hero selection");
     }
-    return { xp, problems };
+    return { xp, problems, codes };
 }
 
 // One purchase at a time per character, on the client that settles them.
@@ -81,8 +85,18 @@ export function serial(key, task) {
 
 const refused = (message) => ({ ok: false, message });
 
-// Settle a confirmed purchase against the character as it is now. `allowed` lists the problems a GM saw and overrode in the dialog;
-// anything new since then (more XP needed, the feat already taken, a changed price) stops the purchase, and nothing is spent.
+// Settle a confirmed purchase against the character as it is now. `allowed` lists the problem codes a GM saw and overrode in the dialog;
+// anything new since then (another problem, the feat already taken, a changed price) stops the purchase, and nothing is spent.
+const featOn = (actor, id) => Boolean(actor.items?.get?.(id) ?? actor.itemTypes?.feat?.some((feat) => feat.id === id));
+async function unwind(actor, created) {
+    const ids = created.map((item) => item.id);
+    try {
+        await actor.deleteEmbeddedDocuments("Item", ids);
+    } catch (error) {
+        console.error(`${MODULE_ID} | removing an unpaid feat`, error);
+    }
+    return ids.every((id) => !featOn(actor, id));
+}
 export async function settle({ actorUuid, uuid, xp, allowed = [], userId }) {
     const user = game.users.get(userId);
     if (!user) return refused("E7 Rules: unknown buyer.");
@@ -95,11 +109,11 @@ export async function settle({ actorUuid, uuid, xp, allowed = [], userId }) {
     const fresh = priceOf(item, actor);
     if (fresh.xp == null) return refused(`${item.name} can't be bought with XP.`);
     if (fresh.xp !== xp) return refused(`${item.name} now costs ${fresh.xp} XP, not ${xp}. Nothing was spent; try again.`);
-    const unseen = user.isGM ? fresh.problems.filter((p) => !allowed.includes(p)) : fresh.problems;
+    const unseen = fresh.problems.filter((_, index) => !user.isGM || !allowed.includes(fresh.codes[index]));
     if (unseen.length) return refused(`Can't buy ${item.name}: ${unseen.join("; ")}. Nothing was spent.`);
+    const overridden = fresh.problems.length > 0;
 
     const before = actor.system.details.xp.value;
-    const after = Math.max(0, before - xp);
     const source = item.toObject();
     source._stats = { ...(source._stats ?? {}), compendiumSource: uuid };
     let created;
@@ -109,37 +123,52 @@ export async function settle({ actorUuid, uuid, xp, allowed = [], userId }) {
         return refused(`Couldn't add ${item.name} to ${actor.name} (${error.message}). Nothing was spent.`);
     }
     if (!created?.length) return refused(`Couldn't add ${item.name} to ${actor.name} (another module stopped it). Nothing was spent.`);
+    const removed = (why) => `${why} ${item.name} was taken off again; nothing was spent.`;
+    const stuck = (why) => `${why} ${item.name} couldn't be taken off again: remove it from ${actor.name}'s sheet by hand. No XP was spent.`;
+    // (Adding a feat can wait on its own prompts, a choice of skill: the XP is read again just before it's taken, so an award or a spend
+    // in the meantime is kept, and a purchase it can no longer pay for is undone.)
+    const have = actor.system.details.xp.value;
+    if (have < xp && !(user.isGM && allowed.includes("xp"))) {
+        const why = `${actor.name}'s XP changed to ${have} while ${item.name} was being added, and it costs ${xp}.`;
+        return refused((await unwind(actor, created)) ? removed(why) : stuck(why));
+    }
+    const after = Math.max(0, have - xp);
     let failure = null;
+    let updated = null;
     try {
-        await actor.update({ "system.details.xp.value": after });
+        updated = await actor.update({ "system.details.xp.value": after });
     } catch (error) {
         failure = error.message;
     }
-    if (failure || actor.system.details.xp.value !== after) {
-        try {
-            await actor.deleteEmbeddedDocuments("Item", created.map((i) => i.id));
-        } catch (error) {
-            return refused(`Couldn't take ${actor.name}'s XP (${failure ?? "the change was stopped"}), and couldn't remove ${item.name} again (${error.message}). Remove it from the sheet by hand.`);
-        }
-        return refused(`Couldn't take ${actor.name}'s XP (${failure ?? "the change was stopped"}). ${item.name} was not added; nothing was spent.`);
+    if (failure || (!updated && actor.system.details.xp.value !== after)) {
+        const why = `Couldn't take ${actor.name}'s XP (${failure ?? "the change was stopped"}).`;
+        return refused((await unwind(actor, created)) ? removed(why) : stuck(why));
     }
-    const override = fresh.problems.length ? `<p><em>GM override:</em> ${esc(fresh.problems.join("; "))}.</p>` : "";
+    const moved = have !== before ? ` (it was ${before} when the purchase began)` : "";
+    const override = overridden ? `<p><em>GM override:</em> ${esc(fresh.problems.join("; "))}.</p>` : "";
     try {
         await ChatMessage.create({
             speaker: ChatMessage.getSpeaker({ actor }),
-            content: `<p><strong>${esc(actor.name)}</strong> spent <strong>${xp} XP</strong> on @UUID[${uuid}]{${esc(item.name)}}.</p><p>XP: ${before} → ${after}</p>${override}`
+            content: `<p><strong>${esc(actor.name)}</strong> spent <strong>${xp} XP</strong> on @UUID[${uuid}]{${esc(item.name)}}.</p><p>XP: ${have} → ${after}${moved}</p>${override}`
         });
     } catch (error) {
         console.error(`${MODULE_ID} | purchase card`, error);
     }
-    return { ok: true, message: `${actor.name} bought ${item.name} for ${xp} XP (${before} → ${after}).` };
+    return { ok: true, message: `${actor.name} bought ${item.name} for ${xp} XP (${have} → ${after}).` };
 }
 
 // Settle here when this client is the active GM, or no GM is logged in; otherwise ask the active GM and wait for the answer.
 const waiting = new Map();
 async function request(data) {
     const gm = game.users.activeGM;
-    if (!gm || gm.isSelf || gm.id === game.user.id) return serial(data.actorUuid, () => settle(data));
+    if (gm?.isSelf || gm?.id === game.user.id) return serial(data.actorUuid, () => settle(data));
+    if (!gm) {
+        // (No GM: this client settles it, which is safe only while no other owner of the character is logged in to buy at the same time.)
+        const actor = await fromUuid(data.actorUuid);
+        const others = game.users.filter((user) => user.active && user.id !== game.user.id && !user.isGM && actor?.testUserPermission(user, "OWNER"));
+        if (others.length) return refused(`No GM is logged in, and ${others.map((user) => user.name).join(", ")} also own${others.length === 1 ? "s" : ""} ${data.actorName}. Ask a GM to log in to buy feats with XP. Nothing was spent.`);
+        return serial(data.actorUuid, () => settle(data));
+    }
     const id = foundry.utils.randomID();
     const answer = new Promise((resolve) => {
         const timer = setTimeout(() => {
@@ -177,7 +206,7 @@ export async function buy(uuid) {
     if (!actor.isOwner) return ui.notifications.warn(`You don't own ${actor.name}.`);
     const item = await fromUuid(uuid);
     if (!item) return ui.notifications.error("E7 Rules: couldn't find that feat.");
-    const { xp, problems } = priceOf(item, actor);
+    const { xp, problems, codes } = priceOf(item, actor);
     if (xp == null) return ui.notifications.warn(`${item.name} can't be bought with XP.`);
     if (problems.length && !game.user.isGM) return ui.notifications.warn(`Can't buy ${item.name}: ${problems.join("; ")}.`);
     if (open.has(actor.uuid)) return ui.notifications.warn(`A purchase for ${actor.name} is already open.`);
@@ -192,7 +221,7 @@ export async function buy(uuid) {
             content: `<p class="e7-buyer"><img src="${esc(actor.img)}" alt="" style="height:2.5em;vertical-align:middle;border:none"> Buying for <strong>${esc(actor.name)}</strong></p><p>Spend <strong>${xp} XP</strong> on <strong>${esc(item.name)}</strong> for ${esc(actor.name)}?</p><p>${esc(actor.name)} has ${have} XP; ${Math.max(0, have - xp)} left after.</p>${reminder}${warning}`
         });
         if (!ok) return;
-        const result = await request({ actorUuid: actor.uuid, actorName: actor.name, uuid, xp, allowed: problems, userId: game.user.id });
+        const result = await request({ actorUuid: actor.uuid, actorName: actor.name, uuid, xp, allowed: codes, userId: game.user.id });
         ui.notifications[result.ok ? "info" : "warn"](result.message);
         return result;
     } finally {

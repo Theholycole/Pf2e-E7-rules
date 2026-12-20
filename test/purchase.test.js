@@ -11,9 +11,9 @@ const notes = [];
 globalThis.ui = { notifications: { warn: (m) => notes.push(["warn", m]), error: (m) => notes.push(["error", m]), info: (m) => notes.push(["info", m]) } };
 let ids = 0;
 globalThis.foundry = { utils: { randomID: () => `r${++ids}`, escapeHTML: (s) => s }, applications: { api: { DialogV2: { confirm: async () => true } } } };
-const { buy, settle, serial } = await import("../scripts/purchase.js");
+const { buy, settle, serial, registerPurchases } = await import("../scripts/purchase.js");
 
-function world({ xp = 500, price = 300, gm = false, create, update } = {}) {
+function world({ xp = 500, price = 300, gm = false, create, update, remove, others = [] } = {}) {
     const feats = [];
     const cards = [];
     const state = { xp };
@@ -34,13 +34,15 @@ function world({ xp = 500, price = 300, gm = false, create, update } = {}) {
             return actor;
         },
         async deleteEmbeddedDocuments(_, gone) {
+            if (remove) { const r = await remove(gone); if (r !== undefined) return r; }
             for (const id of gone) feats.splice(feats.findIndex((f) => f.id === id), 1);
+            return gone;
         }
     };
     const user = { id: "u1", name: gm ? "GM" : "Player", isGM: gm, character: actor, isSelf: true };
     const feat = (slug) => ({ name: slug, slug, system: { level: { value: 1 } }, flags: { [MOD]: { xp: price } }, toObject: () => ({ name: slug, slug, system: {} }) });
     globalThis.game = {
-        user, users: { get: (id) => (id === user.id ? user : null), activeGM: gm ? user : null },
+        user, users: Object.assign([user, ...others], { get: (id) => [user, ...others].find((u) => u.id === id) ?? null, activeGM: gm ? user : null }),
         settings: { get: (_, k) => ({ showTab: true, requireCap: true, capLevel: 7 })[k] },
         packs: [], socket: { emit: (c, d) => sockets.push(d), on() {} }
     };
@@ -126,14 +128,22 @@ test("the same feat confirmed twice is granted once", async () => {
 
 test("a GM override covers only what the GM saw; anything new refuses", async () => {
     const w = world({ xp: 100, gm: true });
-    const saw = ["Buyer has 100 XP, needs 300"];
+    const saw = ["xp"];
     const ok = await settle({ actorUuid: w.actor.uuid, uuid: "a", xp: 300, allowed: saw, userId: "u1" });
     assert.equal(ok.ok, true);
     assert.equal(w.state.xp, 0);
     assert.match(w.cards[0].content, /GM override/);
     const again = await settle({ actorUuid: w.actor.uuid, uuid: "a", xp: 300, allowed: saw, userId: "u1" });
     assert.equal(again.ok, false);
+    assert.match(again.message, /already has a/);
     assert.equal(w.feats.length, 1);
+    // (The same shortfall at a new total is the same override: codes, not words.)
+    const w2 = world({ xp: 100, gm: true });
+    foundry.applications.api.DialogV2.confirm = async () => { w2.state.xp = 150; return true; };
+    const r = await buy("b");
+    foundry.applications.api.DialogV2.confirm = async () => true;
+    assert.equal(r.ok, true);
+    assert.equal(w2.state.xp, 0);
 });
 
 test("a changed price refuses", async () => {
@@ -144,17 +154,48 @@ test("a changed price refuses", async () => {
     assert.equal(w.state.xp, 500);
 });
 
-test("a player with a GM logged in asks the GM over the socket", async () => {
+test("XP that changes while the feat is being added: an award is kept, a spend that leaves too little undoes the grant", async () => {
+    for (const [change, ok, xp, feats] of [[100, true, 300, 1], [-250, false, 250, 0]]) {
+        const w = world({ create: async (rows) => { w.state.xp += change; } });
+        const r = await settle({ actorUuid: w.actor.uuid, uuid: "a", xp: 300, allowed: [], userId: "u1" });
+        assert.deepEqual([r.ok, w.state.xp, w.feats.length], [ok, xp, feats], String(change));
+        if (ok) assert.match(w.cards[0].content, /600 → 300 \(it was 500/);
+        else assert.match(r.message, /taken off again; nothing was spent/);
+    }
+});
+
+test("an undo that another module stops says so: the feat stays, no XP spent, remove it by hand", async () => {
+    const w = world({ update: async () => { throw new Error("locked"); }, remove: async () => [] });
+    const r = await settle({ actorUuid: w.actor.uuid, uuid: "a", xp: 300, allowed: [], userId: "u1" });
+    assert.equal(r.ok, false);
+    assert.equal(w.state.xp, 500);
+    assert.equal(w.feats.length, 1);
+    assert.match(r.message, /couldn't be taken off again: remove it from Buyer's sheet by hand\. No XP was spent/);
+    assert.equal(w.cards.length, 0);
+});
+
+test("no GM logged in and another owner online: refused, nothing spent; alone, it settles here", async () => {
+    const other = { id: "u2", name: "Second", isGM: false, active: true };
+    const w = world({ others: [other] });
+    const r = await buy("a");
+    assert.equal(r.ok, false);
+    assert.match(r.message, /No GM is logged in, and Second also owns Buyer/);
+    assert.equal(w.state.xp, 500);
+    other.active = false;
+    assert.equal((await buy("a")).ok, true);
+});
+
+test("a player with a GM logged in asks the GM over the socket, and takes the GM's answer", async () => {
     const w = world();
+    let handler;
+    game.socket.on = (_, fn) => { handler = fn; };
+    registerPurchases();
     game.users.activeGM = { id: "gm", name: "GM", isSelf: false };
     sockets = [];
     const pending = buy("a");
     await new Promise((r) => setTimeout(r, 0));
     assert.equal(sockets.length, 1);
-    assert.equal(sockets[0].type, "buy");
-    assert.equal(sockets[0].userId, "u1");
-    assert.equal(w.state.xp, 500);
-    game.users.activeGM = null;
-    // (the reply path is covered live; here the request is left unanswered and the test ends)
-    pending.catch(() => {});
+    assert.deepEqual([sockets[0].type, sockets[0].userId, w.state.xp], ["buy", "u1", 500]);
+    handler({ type: "result", id: sockets[0].id, to: "u1", ok: true, message: "done" }, "gm");
+    assert.deepEqual(await pending, { type: "result", id: sockets[0].id, to: "u1", ok: true, message: "done" });
 });
