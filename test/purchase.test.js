@@ -47,7 +47,7 @@ function world({ xp = 500, price = 300, gm = false, create, update, remove, othe
         packs: [], socket: { emit: (c, d) => sockets.push(d), on() {} }
     };
     globalThis.fromUuid = async (id) => (id === actor.uuid ? actor : feat(id));
-    globalThis.ChatMessage = { getSpeaker: () => ({}), create: async (m) => cards.push(m) };
+    globalThis.ChatMessage = { getSpeaker: () => ({}), create: async (m) => cards.push(m), getWhisperRecipients: () => [{ id: "gm" }] };
     return { actor, state, feats, cards, user };
 }
 
@@ -198,4 +198,29 @@ test("a player with a GM logged in asks the GM over the socket, and takes the GM
     assert.deepEqual([sockets[0].type, sockets[0].userId, w.state.xp], ["buy", "u1", 500]);
     handler({ type: "result", id: sockets[0].id, to: "u1", ok: true, message: "done" }, "gm");
     assert.deepEqual(await pending, { type: "result", id: sockets[0].id, to: "u1", ok: true, message: "done" });
+});
+
+test("an XP write that returns the actor but doesn't change the sheet (batch-2 review): undone, no success card, nothing spent", async () => {
+    for (const award of [0, 100]) {
+        const w = world({ create: async () => { w.state.xp += award; }, update: async () => w.actor });
+        const r = await settle({ actorUuid: w.actor.uuid, uuid: "a", xp: 300, allowed: [], userId: "u1" });
+        assert.deepEqual([r.ok, w.state.xp, w.feats.length, w.cards.length], [false, 500 + award, 0, 0], String(award));
+        assert.match(r.message, /the change didn't happen.*taken off again; nothing was spent/);
+    }
+});
+
+test("an XP write that lands on another number: the feat stays, the GMs are told what the sheet shows", async () => {
+    const w = world({ update: async () => { w.state.xp = 350; return w.actor; } });
+    const r = await settle({ actorUuid: w.actor.uuid, uuid: "a", xp: 300, allowed: [], userId: "u1" });
+    assert.deepEqual([r.ok, r.kept, w.feats.length, w.state.xp], [false, true, 1, 350]);
+    assert.match(r.message, /should be 200 .*500 − 300.*shows 350/);
+    assert.equal(w.cards.length, 1);
+    assert.deepEqual(w.cards[0].whisper, ["gm"]);
+});
+
+test("a GM's override buying at 0 XP: the balance rightly stays 0, and the purchase stands", async () => {
+    const w = world({ xp: 0, gm: true });
+    const r = await settle({ actorUuid: w.actor.uuid, uuid: "a", xp: 300, allowed: ["xp"], userId: "u1" });
+    assert.deepEqual([r.ok, w.state.xp, w.feats.length], [true, 0, 1]);
+    assert.match(w.cards[0].content, /0 → 0/);
 });

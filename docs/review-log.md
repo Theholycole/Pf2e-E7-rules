@@ -9,3 +9,8 @@
 - **Found:** XP that changed while the feat was being added (a choice prompt can wait) was overwritten: 500 − 300 always ended at 200. A rollback that another module cancelled still said "nothing was added". With no GM logged in, two owners on two clients each settled on their own.
 - **Fix:** the XP is read again just before it's taken. An award in the meantime is kept. If the purchase can no longer be paid for, the feat is taken off, and its removal is verified by id. If it can't be removed, the message says so and asks for removal by hand. With no GM logged in and another owner online, the purchase is refused. GM overrides compare stable problem codes, not their wording.
 - **Lesson:** the "fresh read" has to be immediately before the write it guards, not before the earlier async steps. And verify an undo by checking the result, not by trusting the call.
+
+## 12-20: batch 2 review (Astra)
+- **Found:** settle trusted a truthy actor.update() result. An update that returned the actor without changing XP still granted the feat for free (500 → 500, or 600 after an award).
+- **Fix:** the sheet's balance is read after the write. If it's unchanged when a change was due, the feat is unwound (and the removal verified) and no card is posted. If it lands on another number, the feat stays and the GMs get a whisper with the expected and observed balance. A GM override at 0 XP (0 → 0) still stands.
+- **Lesson:** verify the document's state, never the call's return value.

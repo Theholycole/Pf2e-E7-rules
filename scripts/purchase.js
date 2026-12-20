@@ -134,15 +134,27 @@ export async function settle({ actorUuid, uuid, xp, allowed = [], userId }) {
     }
     const after = Math.max(0, have - xp);
     let failure = null;
-    let updated = null;
     try {
-        updated = await actor.update({ "system.details.xp.value": after });
+        await actor.update({ "system.details.xp.value": after });
     } catch (error) {
         failure = error.message;
     }
-    if (failure || (!updated && actor.system.details.xp.value !== after)) {
-        const why = `Couldn't take ${actor.name}'s XP (${failure ?? "the change was stopped"}).`;
+    // (What the sheet says now, not what update() returned: another module can stop or change the write and still return the actor. A GM's
+    // override to 0 from 0 is a balance that rightly didn't move.)
+    const now = actor.system.details.xp.value;
+    if (failure || (now === have && after !== have)) {
+        const why = `Couldn't take ${actor.name}'s XP (${failure ?? "the change didn't happen"}).`;
         return refused((await unwind(actor, created)) ? removed(why) : stuck(why));
+    }
+    if (now !== after) {
+        // (It moved, but not to what was asked: keep the feat, and tell the GMs what the sheet shows so they can set it right.)
+        const note = `${actor.name}'s XP should be ${after} after buying ${item.name} (${have} − ${xp}), but the sheet shows ${now}. Check it and set it right.`;
+        try {
+            await ChatMessage.create({ speaker: ChatMessage.getSpeaker({ actor }), whisper: ChatMessage.getWhisperRecipients("GM").map((gm) => gm.id), content: `<p><strong>E7 Rules:</strong> ${esc(note)}</p>` });
+        } catch (error) {
+            console.error(`${MODULE_ID} | reconcile card`, error);
+        }
+        return { ok: false, kept: true, message: `${item.name} was added, but ${note}` };
     }
     const moved = have !== before ? ` (it was ${before} when the purchase began)` : "";
     const override = overridden ? `<p><em>GM override:</em> ${esc(fresh.problems.join("; "))}.</p>` : "";
