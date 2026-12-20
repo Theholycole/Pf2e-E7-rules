@@ -14,3 +14,8 @@
 - **Found:** settle trusted a truthy actor.update() result. An update that returned the actor without changing XP still granted the feat for free (500 → 500, or 600 after an award).
 - **Fix:** the sheet's balance is read after the write. If it's unchanged when a change was due, the feat is unwound (and the removal verified) and no card is posted. If it lands on another number, the feat stays and the GMs get a whisper with the expected and observed balance. A GM override at 0 XP (0 → 0) still stands.
 - **Lesson:** verify the document's state, never the call's return value.
+
+## 12-20: whole-module pass (suite review, E7 first)
+- **Found:** access bands gate every priced category, but a Legendary Hero selection was used up only by 16th+ class feats, so one selection opened any number of 16th+ skill, general or ancestry feats. A receipt that failed to post left a completed purchase looking like a plain success (or failure, to the buyer). A reload between adding the feat and taking its XP left a free feat with no trace.
+- **Fix:** every non-E7 feat of 16th level or higher in a gated category uses a selection. A purchase whose receipt can't be posted still returns ok, with receipt false, and the buyer gets a warning that it stands. Each bought feat carries its purchase: "settling" while being paid, then "paid" with the before and after XP, or "check" when the sheet showed another number. At the active GM's start, a feat still settling after a minute is whispered to the GMs once and marked reported.
+- **Lesson:** a gate and the count that consumes it have to read the same set. Record a multi-step write on the document itself, so a crash between the steps can be found later.

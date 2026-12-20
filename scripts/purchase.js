@@ -24,6 +24,9 @@ function knownFeatNames() {
     return featNames;
 }
 
+// The categories the access bands gate (featPrice prices these; class features and the rest aren't bought).
+const GATED = new Set(["class", "skill", "general", "ancestry"]);
+
 // A feat's price and what's in the way of buying it, for this actor.
 export function priceOf(item, actor) {
     const flags = item.flags?.[MODULE_ID] ?? null;
@@ -67,7 +70,9 @@ export function priceOf(item, actor) {
     if (band === "veteran" && !owns("veteran-hero")) problem("veteran", "needs Veteran Hero");
     if (band === "exceptional" && !owns("exceptional-hero")) problem("exceptional", "needs Exceptional Hero");
     if (band === "legendary") {
-        const used = feats.filter((f) => f.flags?.[MODULE_ID]?.legendary || (!f.flags?.[MODULE_ID] && (f.system.level?.value ?? 0) >= 16 && f.system.category === "class")).length;
+        // (Suite review 12-20: every feat the gate asked a selection for uses one — a 16th-level skill, general or ancestry feat too, as the
+        // gate below applies to them — so one selection can't open a second 16+ feat of another category.)
+        const used = feats.filter((f) => f.flags?.[MODULE_ID]?.legendary || (!f.flags?.[MODULE_ID]?.xp && (f.system.level?.value ?? 0) >= 16 && GATED.has(f.system.category))).length;
         if (owns("legendary-hero") <= used) problem("legendary", "needs an unused Legendary Hero selection");
     }
     return { xp, problems, codes };
@@ -116,6 +121,10 @@ export async function settle({ actorUuid, uuid, xp, allowed = [], userId }) {
     const before = actor.system.details.xp.value;
     const source = item.toObject();
     source._stats = { ...(source._stats ?? {}), compendiumSource: uuid };
+    // (Suite review 12-20, reload: the feat carries its purchase while it's being paid for — "settling" until the XP is taken — so a feat left
+    // half-bought by a reload or a closed client is found and named to the GMs at the next start.)
+    const mark = { state: "settling", xp, by: user.id, at: Date.now() };
+    source.flags = { ...(source.flags ?? {}), [MODULE_ID]: { ...(source.flags?.[MODULE_ID] ?? {}), purchase: mark } };
     let created;
     try {
         created = await actor.createEmbeddedDocuments("Item", [source]);
@@ -156,19 +165,56 @@ export async function settle({ actorUuid, uuid, xp, allowed = [], userId }) {
         } catch (error) {
             console.error(`${MODULE_ID} | reconcile card`, error);
         }
+        await markPurchase(created, { ...mark, state: "check", before: have, after, shown: now });
         return { ok: false, kept: true, message: `${item.name} was added, but ${note}` };
     }
+    await markPurchase(created, { ...mark, state: "paid", before: have, after });
     const moved = have !== before ? ` (it was ${before} when the purchase began)` : "";
     const override = overridden ? `<p><em>GM override:</em> ${esc(fresh.problems.join("; "))}.</p>` : "";
+    // (Suite review 12-20: a receipt that can't be posted doesn't undo a purchase that's done — the buyer is told the purchase stands.)
+    let receipt = true;
     try {
-        await ChatMessage.create({
+        receipt = Boolean(await ChatMessage.create({
             speaker: ChatMessage.getSpeaker({ actor }),
             content: `<p><strong>${esc(actor.name)}</strong> spent <strong>${xp} XP</strong> on @UUID[${uuid}]{${esc(item.name)}}.</p><p>XP: ${have} → ${after}${moved}</p>${override}`
-        });
+        }));
     } catch (error) {
         console.error(`${MODULE_ID} | purchase card`, error);
+        receipt = false;
     }
-    return { ok: true, message: `${actor.name} bought ${item.name} for ${xp} XP (${have} → ${after}).` };
+    return { ok: true, receipt, message: `${actor.name} bought ${item.name} for ${xp} XP (${have} → ${after}).${receipt ? "" : " The purchase stands, but its chat receipt couldn't be posted."}` };
+}
+
+async function markPurchase(created, purchase) {
+    try {
+        for (const feat of created) await feat.update?.({ [`flags.${MODULE_ID}.purchase`]: purchase });
+    } catch (error) {
+        console.error(`${MODULE_ID} | marking a purchase ${purchase.state}`, error);
+    }
+}
+
+// (Suite review 12-20, reload: at the active GM's start, any feat still marked "settling" a minute after its purchase began — a reload or a
+// closed client between adding the feat and taking its XP, or an undo that couldn't remove it — named to the GMs once, then marked reported.)
+export async function checkUnsettled({ actors = game.actors ?? [], now = Date.now() } = {}) {
+    if (!(game.users?.activeGM?.isSelf || game.users?.activeGM?.id === game.user?.id)) return [];
+    const found = [];
+    for (const actor of actors) {
+        if (actor?.type !== "character") continue;
+        for (const feat of actor.itemTypes?.feat ?? []) {
+            const purchase = feat.flags?.[MODULE_ID]?.purchase;
+            if (purchase?.state === "settling" && now - (purchase.at ?? 0) > 60000) found.push({ actor, feat, purchase });
+        }
+    }
+    if (!found.length) return found;
+    const lines = found.map(({ actor, feat, purchase }) => `${esc(actor.name)}: ${esc(feat.name)} is on the sheet, but its purchase (${purchase.xp} XP) was interrupted — check the XP; take it or remove the feat.`);
+    try {
+        await ChatMessage.create({ speaker: { alias: "E7 Rules" }, whisper: ChatMessage.getWhisperRecipients("GM").map((gm) => gm.id), content: `<p><strong>E7 Rules:</strong> purchases to check:</p><ul>${lines.map((line) => `<li>${line}</li>`).join("")}</ul>` });
+    } catch (error) {
+        console.error(`${MODULE_ID} | unsettled purchases`, error);
+        return found;
+    }
+    for (const { feat, purchase } of found) await markPurchase([feat], { ...purchase, state: "reported" });
+    return found;
 }
 
 // Settle here when this client is the active GM, or no GM is logged in; otherwise ask the active GM and wait for the answer.
@@ -208,7 +254,7 @@ export function registerPurchases() {
         const result = senderId && data.userId !== senderId
             ? refused("E7 Rules: that request didn't come from its buyer.")
             : await serial(data.actorUuid, () => settle({ ...data, userId })).catch((error) => refused(`E7 Rules: ${error.message}. Check the character before trying again.`));
-        game.socket.emit(CHANNEL, { type: "result", id: data.id, to: userId, ok: result.ok, message: result.message });
+        game.socket.emit(CHANNEL, { type: "result", id: data.id, to: userId, ok: result.ok, receipt: result.receipt, message: result.message });
     });
 }
 
@@ -236,7 +282,7 @@ export async function buy(uuid) {
         });
         if (!ok) return;
         const result = await request({ actorUuid: actor.uuid, actorName: actor.name, uuid, xp, allowed: codes, userId: game.user.id });
-        ui.notifications[result.ok ? "info" : "warn"](result.message);
+        ui.notifications[result.ok && result.receipt !== false ? "info" : "warn"](result.message);
         return result;
     } finally {
         open.delete(actor.uuid);

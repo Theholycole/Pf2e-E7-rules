@@ -2,7 +2,7 @@
 // Buy with XP button on each row (like the equipment tab's Buy). The PF2e browser has no API for new tabs, so the tab is a subclass of
 // its Feats tab added to the browser after it's built; if a system update changes the browser, the tab isn't added and a warning says so.
 import { MODULE_ID, DEFAULT_PRICES, DEFAULT_STRONG, cap, featPrice, xpLabel } from "./prices.js";
-import { buy, priceOf, registerPurchases, sluggify } from "./purchase.js";
+import { buy, checkUnsettled, priceOf, registerPurchases, sluggify } from "./purchase.js";
 
 const TAB = "e7";
 
@@ -54,6 +54,7 @@ Hooks.once("init", () => {
 
 Hooks.once("ready", () => {
     registerPurchases();
+    checkUnsettled().catch((error) => console.error(`${MODULE_ID} | checking purchases`, error));
     try {
         installTab();
     } catch (error) {
