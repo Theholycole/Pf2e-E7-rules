@@ -139,10 +139,12 @@ export async function settle({ actorUuid, uuid, xp, allowed = [], userId }) {
     } catch (error) {
         failure = error.message;
     }
-    // (What the sheet says now, not what update() returned: another module can stop or change the write and still return the actor. A GM's
-    // override to 0 from 0 is a balance that rightly didn't move.)
+    // (What the sheet says now, not what update() returned or whether it threw: another module can stop or change the write and still return
+    // the actor, or throw after the write landed (Astra's batch-3 review). Unpaid: undone. Paid in full: bought. Anything between: kept, and
+    // the GMs told. A GM's override to 0 from 0 is a balance that rightly didn't move.)
     const now = actor.system.details.xp.value;
-    if (failure || (now === have && after !== have)) {
+    if (failure) console.error(`${MODULE_ID} | XP write for ${item.name}: ${failure}; the sheet shows ${now}`);
+    if (now === have && after !== have) {
         const why = `Couldn't take ${actor.name}'s XP (${failure ?? "the change didn't happen"}).`;
         return refused((await unwind(actor, created)) ? removed(why) : stuck(why));
     }

@@ -224,3 +224,14 @@ test("a GM's override buying at 0 XP: the balance rightly stays 0, and the purch
     assert.deepEqual([r.ok, w.state.xp, w.feats.length], [true, 0, 1]);
     assert.match(w.cards[0].content, /0 → 0/);
 });
+
+test("an XP write that throws after it wrote (batch-3 review): judged by what the sheet shows", async () => {
+    for (const [paid, ok, feats, xp] of [[0, false, 0, 500], [150, false, 1, 350], [300, true, 1, 200]]) {
+        const w = world({ update: async () => { w.state.xp -= paid; throw new Error("after write"); } });
+        const r = await settle({ actorUuid: w.actor.uuid, uuid: "a", xp: 300, allowed: [], userId: "u1" });
+        assert.deepEqual([r.ok, w.feats.length, w.state.xp], [ok, feats, xp], String(paid));
+        if (paid === 0) assert.match(r.message, /after write.*nothing was spent/);
+        if (paid === 150) assert.equal(r.kept, true);
+        if (paid === 300) assert.match(w.cards.at(-1).content, /500 → 200/);
+    }
+});
