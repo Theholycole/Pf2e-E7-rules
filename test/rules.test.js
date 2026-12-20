@@ -326,6 +326,8 @@ test("a player's purchase answered over the socket carries recorded; an unrecord
     game.socket = { emit: (_, data) => sent.push(data), on: (_, fn) => { handler = fn; } };
     const { registerPurchases } = await import("../scripts/purchase.js");
     registerPurchases();
+    const swing = feat("Swing", { level: 2 });
+    globalThis.fromUuid = async (id) => (id === "Actor.hero" ? w.actor : swing);
     game.user = { ...player, character: w.actor };
     game.users.activeGM = { id: "gm", name: "GM", isSelf: false };
     notes.length = 0;
@@ -338,9 +340,7 @@ test("a player's purchase answered over the socket carries recorded; an unrecord
     // (The settling side forwards it.)
     game.user = gm;
     game.users.activeGM = gm;
-    const swing = feat("Swing", { level: 2 });
     markable(w, "throw");
-    globalThis.fromUuid = async (id) => (id === "Actor.hero" ? w.actor : swing);
     sent.length = 0;
     await handler({ type: "buy", id: "x", actorUuid: "Actor.hero", actorName: "Hero", uuid: "Swing", xp: 500, allowed: [], userId: "p" }, "p");
     assert.deepEqual([sent[0].ok, sent[0].receipt, sent[0].recorded], [true, true, false]);
