@@ -2,14 +2,33 @@
   "id": "pf2e-e7-rules",
   "title": "PF2e E7 Rules",
   "description": "The E7 home rule for PF2e: characters stop leveling at 7 and spend XP on feats. Adds the E7 feats and an E7 Feats tab to the compendium browser, with every feat priced in XP and a Buy with XP button.",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "url": "https://github.com/Theholycole/pf2e-e7-rules",
   "manifest": "https://github.com/Theholycole/pf2e-e7-rules/releases/latest/download/module.json",
-  "download": "https://github.com/Theholycole/pf2e-e7-rules/releases/download/v0.1.1/module.zip",
-  "compatibility": { "minimum": "13", "verified": "14" },
-  "authors": [{ "name": "TheHolyCole" }],
-  "relationships": { "systems": [{ "id": "pf2e", "type": "system", "compatibility": { "minimum": "7.0.0" } }] },
-  "esmodules": ["scripts/main.js"],
+  "download": "https://github.com/Theholycole/pf2e-e7-rules/releases/download/v0.2.0/module.zip",
+  "compatibility": {
+    "minimum": "13",
+    "verified": "14"
+  },
+  "authors": [
+    {
+      "name": "TheHolyCole"
+    }
+  ],
+  "relationships": {
+    "systems": [
+      {
+        "id": "pf2e",
+        "type": "system",
+        "compatibility": {
+          "minimum": "7.0.0"
+        }
+      }
+    ]
+  },
+  "esmodules": [
+    "scripts/main.js"
+  ],
   "socket": true,
   "packs": [
     {
@@ -18,7 +37,10 @@
       "path": "packs/e7-feats",
       "type": "Item",
       "system": "pf2e",
-      "ownership": { "PLAYER": "OBSERVER", "ASSISTANT": "OWNER" }
+      "ownership": {
+        "PLAYER": "OBSERVER",
+        "ASSISTANT": "OWNER"
+      }
     }
   ]
 }
