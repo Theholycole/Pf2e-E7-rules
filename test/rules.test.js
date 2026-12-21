@@ -347,3 +347,19 @@ test("a player's purchase answered over the socket carries recorded; an unrecord
     asPlayer();
     game.socket = { emit() {}, on() {} };
 });
+
+test("E7 purchase control is a named keyboard button and only added once per feat", t => {
+    const buttons = [];
+    const li = { querySelector: () => buttons[0], append: button => buttons.push(button) };
+    const root = { dataset: {}, querySelector: () => ({ children: [li] }) };
+    const before = { document: globalThis.document, MutationObserver: globalThis.MutationObserver };
+    t.after(() => Object.assign(globalThis, before));
+    globalThis.document = { createElement: tag => ({ tag, style: {}, dataset: {}, setAttribute(name, value) { this[name] = value; }, addEventListener() {} }) };
+    globalThis.MutationObserver = class { constructor(fn) { this.fn = fn; } observe() { this.fn(); } };
+    hooks.renderCompendiumBrowser({ element: root, activeTabName: "e7", tabs: { e7: { results: [{ name: "Fleet", priceInCopper: 300 }] } } });
+    assert.equal(buttons.length, 1);
+    assert.equal(buttons[0].tag, "button");
+    assert.equal(buttons[0].type, "button");
+    assert.equal(buttons[0].textContent, "Buy with XP");
+    assert.match(buttons[0]["aria-label"], /Fleet.*300 XP/);
+});

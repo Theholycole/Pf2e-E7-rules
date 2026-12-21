@@ -156,12 +156,14 @@ Hooks.on("renderCompendiumBrowser", (app) => {
             if (li.querySelector(".e7-buy")) return;
             const entry = results[index];
             if (!entry) return;
-            const button = document.createElement("a");
+            const button = document.createElement("button");
+            button.type = "button";
             button.className = "e7-buy";
             button.dataset.tooltip = `Buy with XP (${entry.priceInCopper} XP)`;
-            button.innerHTML = '<i class="fa-solid fa-star"></i>';
-            button.style.flex = "0 0 1.5em";
-            button.style.textAlign = "center";
+            button.textContent = "Buy with XP";
+            button.setAttribute("aria-label", `Buy ${entry.name} with XP (${entry.priceInCopper} XP)`);
+            button.style.flex = "0 0 auto";
+            button.style.width = "auto";
             button.addEventListener("click", (event) => {
                 event.preventDefault();
                 event.stopPropagation();
