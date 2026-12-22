@@ -363,3 +363,57 @@ test("E7 purchase control is a named keyboard button and only added once per fea
     assert.equal(buttons[0].textContent, "Buy with XP");
     assert.match(buttons[0]["aria-label"], /Fleet.*300 XP/);
 });
+
+// Re-review 12-22 (Claude).
+test("re-review 12-22: an ancestry feat is for its ancestry or a heritage with its trait; a feat at or below the cap waits for its level", () => {
+    CONFIG.PF2E.ancestryTraits = { elf: "Elf", human: "Human" };
+    const elven = feat("Elven Lore", { level: 1, category: "ancestry", traits: ["elf"] });
+    const h = hero();
+    h.actor.ancestry = { slug: "human", system: { traits: { value: ["human", "humanoid"] } } };
+    assert.ok(codes(elven, h.actor).includes("ancestry"));
+    h.actor.heritage = { slug: "half-elf", system: { traits: { value: ["elf"] } } };
+    assert.ok(!codes(elven, h.actor).includes("ancestry"));
+    const low = hero({ level: 3 });
+    low.actor.ancestry = { slug: "elf", system: { traits: { value: ["elf"] } } };
+    assert.ok(codes(feat("Elf Step", { level: 5, category: "ancestry", traits: ["elf"] }), low.actor).includes("level"));
+    assert.ok(!codes(feat("Elf Step", { level: 3, category: "ancestry", traits: ["elf"] }), low.actor).includes("level"));
+    delete CONFIG.PF2E.ancestryTraits;
+});
+
+test("re-review 12-22: a request still unanswered at the timeout keeps the character locked until its late answer; a feat on a sheet isn't bought; a request with no sender is ignored", async (t) => {
+    const w = hero({ xp: 600 });
+    let handler;
+    const sent = [];
+    game.socket = { emit: (_, data) => sent.push(data), on: (_, fn) => { handler = fn; } };
+    const { registerPurchases, unanswered } = await import("../scripts/purchase.js");
+    registerPurchases();
+    const swing = feat("Swing", { level: 2, max: 3 });
+    globalThis.fromUuid = async (id) => (id === "Actor.hero" ? w.actor : swing);
+    game.user = { ...player, character: w.actor };
+    game.users.activeGM = { id: "gm", name: "GM", isSelf: false };
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const pending = buy("Swing");
+    for (let i = 0; i < 5; i++) await Promise.resolve();
+    await new Promise((resolve) => setImmediate(resolve));
+    t.mock.timers.tick(20001);
+    const first = await pending;
+    assert.equal(first.ok, false);
+    assert.ok(unanswered.has("Actor.hero"));
+    notes.length = 0;
+    await buy("Swing");
+    assert.match(notes.at(-1)[1], /still waiting for the GM's answer/);
+    assert.equal(sent.length, 1, "no second request sent");
+    handler({ type: "result", id: sent[0].id, to: game.user.id, ok: true, receipt: true, recorded: true, message: "bought late" }, "gm");
+    assert.ok(!unanswered.has("Actor.hero"));
+    assert.deepEqual(notes.at(-1), ["info", "E7 Rules (the late answer): bought late"]);
+    t.mock.timers.reset();
+    game.user = gm;
+    game.users.activeGM = gm;
+    sent.length = 0;
+    await handler({ type: "buy", id: "y", actorUuid: "Actor.hero", actorName: "Hero", uuid: "Swing", xp: 500, allowed: [], userId: "p" });
+    assert.equal(sent.length, 0, "no sender: ignored");
+    const sheet = await settle({ actorUuid: "Actor.hero", uuid: "Actor.hero.Item.abc", xp: 500, allowed: [], userId: "gm" });
+    assert.match(sheet.message, /only a compendium's feat/);
+    asPlayer();
+    game.socket = { emit() {}, on() {} };
+});

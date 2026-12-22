@@ -161,7 +161,8 @@ Hooks.on("renderCompendiumBrowser", (app) => {
             button.className = "e7-buy";
             button.dataset.tooltip = `Buy with XP (${entry.priceInCopper} XP)`;
             button.textContent = "Buy with XP";
-            button.setAttribute("aria-label", `Buy ${entry.name} with XP (${entry.priceInCopper} XP)`);
+            // (Re-review 12-22: the name starts with the words on the button, for voice control.)
+            button.setAttribute("aria-label", `Buy with XP: ${entry.name}, ${entry.priceInCopper} XP`);
             button.style.flex = "0 0 auto";
             button.style.width = "auto";
             button.addEventListener("click", (event) => {

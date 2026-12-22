@@ -62,6 +62,15 @@ export function priceOf(item, actor) {
     if (!flags && item.system.category === "class" && !traits.includes("archetype") && classTraits.length && !classTraits.includes(actor.class?.slug)) {
         problem("class", `${item.name} is a ${classTraits.join("/")} feat`);
     }
+    // (Re-review 12-22: an ancestry feat is for its ancestry, or a heritage that grants its trait — a versatile heritage, a half-elf's elf feats;
+    // the GM can override it.)
+    const ancestryTraits = traits.filter((t) => t in (CONFIG.PF2E.ancestryTraits ?? {}));
+    if (!flags && item.system.category === "ancestry" && ancestryTraits.length) {
+        const own = new Set([...(actor.system?.traits?.value ?? []), actor.ancestry?.slug, actor.heritage?.slug, ...(actor.ancestry?.system?.traits?.value ?? []), ...(actor.heritage?.system?.traits?.value ?? [])].filter(Boolean));
+        if (!ancestryTraits.some((t) => own.has(t))) problem("ancestry", `${item.name} is a ${ancestryTraits.join("/")} feat`);
+    }
+    // (Re-review 12-22: a feat at or below the cap is bought at its level or higher, as one gained by levelling; the access feats open the rest.)
+    if (!flags && level <= cap() && level > (actor.level ?? 0)) problem("level", `${item.name} is a ${level}th-level feat and ${actor.name} is level ${actor.level}`);
     // Prerequisites that name a feat: the character must have it.
     for (const { value } of item.system.prerequisites?.value ?? []) {
         const name = String(value ?? "").trim();
@@ -114,6 +123,8 @@ export async function settle({ actorUuid, uuid, xp, allowed = [], userId }) {
     const actor = await fromUuid(actorUuid);
     if (actor?.type !== "character") return refused("E7 Rules: couldn't find that character.");
     if (!actor.testUserPermission(user, "OWNER")) return refused(`${user.name} doesn't own ${actor.name}.`);
+    // (Re-review 12-22: only a compendium's feat is bought — not one a player made in the world or on a sheet.)
+    if (typeof uuid !== "string" || /^(?:Actor|Item|Scene|Token)\./.test(uuid)) return refused("E7 Rules: only a compendium's feat can be bought with XP.");
     const item = await fromUuid(uuid);
     if (!item) return refused("E7 Rules: couldn't find that feat.");
     const fresh = priceOf(item, actor);
@@ -268,6 +279,10 @@ export async function checkUnsettled({ actors = game.actors ?? [], now = Date.no
 
 // Settle here when this client is the active GM, or no GM is logged in; otherwise ask the active GM and wait for the answer.
 const waiting = new Map();
+// (Re-review 12-22: a request still unanswered when the buyer stops waiting keeps that character locked here until its answer comes — or 5
+// minutes —, so a second click can't buy a multi-take feat twice while the GM's client is slow.)
+const LATE_MS = 300000;
+export const unanswered = new Map();
 async function request(data) {
     const gm = game.users.activeGM;
     if (gm?.isSelf || gm?.id === game.user.id) return serial(data.actorUuid, () => settle(data));
@@ -280,14 +295,22 @@ async function request(data) {
     }
     const id = foundry.utils.randomID();
     const answer = new Promise((resolve) => {
-        const timer = setTimeout(() => {
+        let late = false;
+        const release = () => {
             waiting.delete(id);
-            resolve(refused(`No answer from ${gm.name} in ${ANSWER_MS / 1000} seconds. Check ${data.actorName}'s XP and feats before trying again.`));
+            if (unanswered.get(data.actorUuid)?.id === id) unanswered.delete(data.actorUuid);
+        };
+        const timer = setTimeout(() => {
+            late = true;
+            unanswered.set(data.actorUuid, { id, name: data.actorName });
+            setTimeout(release, LATE_MS);
+            resolve(refused(`No answer from ${gm.name} in ${ANSWER_MS / 1000} seconds. ${data.actorName}'s purchase is still waiting for it; check ${data.actorName}'s XP and feats when it comes.`));
         }, ANSWER_MS);
         waiting.set(id, (result) => {
             clearTimeout(timer);
-            waiting.delete(id);
-            resolve(result);
+            release();
+            if (late) ui.notifications?.[result.ok ? "info" : "warn"]?.(`E7 Rules (the late answer): ${result.message}`);
+            else resolve(result);
         });
     });
     game.socket.emit(CHANNEL, { type: "buy", id, ...data });
@@ -298,9 +321,11 @@ export function registerPurchases() {
     game.socket?.on(CHANNEL, async (data, senderId) => {
         if (data?.type === "result") return data.to === game.user.id && waiting.get(data.id)?.(data);
         if (data?.type !== "buy" || game.users.activeGM?.id !== game.user.id) return;
-        // The sender is the buyer: a request can't buy for another user's character.
-        const userId = senderId ?? data.userId;
-        const result = senderId && data.userId !== senderId
+        // The sender is the buyer: a request can't buy for another user's character. (Re-review 12-22: Foundry always names the sender; a
+        // request without one is refused.)
+        if (!senderId) return;
+        const userId = senderId;
+        const result = data.userId !== senderId
             ? refused("E7 Rules: that request didn't come from its buyer.")
             : await serial(data.actorUuid, () => settle({ ...data, userId })).catch((error) => refused(`E7 Rules: ${error.message}. Check the character before trying again.`));
         game.socket.emit(CHANNEL, { type: "result", id: data.id, to: userId, ok: result.ok, receipt: result.receipt, recorded: result.recorded, message: result.message });
@@ -319,6 +344,7 @@ export async function buy(uuid) {
     if (xp == null) return ui.notifications.warn(`${item.name} can't be bought with XP.`);
     if (problems.length && !game.user.isGM) return ui.notifications.warn(`Can't buy ${item.name}: ${problems.join("; ")}.`);
     if (open.has(actor.uuid)) return ui.notifications.warn(`A purchase for ${actor.name} is already open.`);
+    if (unanswered.has(actor.uuid)) return ui.notifications.warn(`${actor.name}'s last purchase is still waiting for the GM's answer. Try again once it comes.`);
     open.add(actor.uuid);
     try {
         const have = actor.system.details.xp.value;
