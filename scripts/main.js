@@ -1,7 +1,7 @@
 // E7 rules: an "E7 Feats" tab in the PF2e compendium browser that lists every feat a capped character can buy, priced in XP, with a
 // Buy with XP button on each row (like the equipment tab's Buy). The PF2e browser has no API for new tabs, so the tab is a subclass of
 // its Feats tab added to the browser after it's built; if a system update changes the browser, the tab isn't added and a warning says so.
-import { MODULE_ID, DEFAULT_PRICES, DEFAULT_STRONG, cap, featPrice, xpLabel } from "./prices.js";
+import { MODULE_ID, DEFAULT_PRICES, DEFAULT_STRONG, cap, featPrice, warnPrices, xpLabel } from "./prices.js";
 import { buy, checkUnsettled, priceOf, registerPurchases, sluggify } from "./purchase.js";
 
 const TAB = "e7";
@@ -47,13 +47,15 @@ Hooks.once("init", () => {
         name: "Feat prices (JSON)",
         hint: `Override any of: ${Object.keys(DEFAULT_PRICES).join(", ")}. E7 feats keep their own prices.`,
         type: String,
-        default: ""
+        default: "",
+        onChange: (value) => warnPrices(value)
     });
     setting("strongList", { name: "Strong feats (surcharge)", hint: "Comma-separated feat slugs that pay the strong-feat surcharge.", type: String, default: DEFAULT_STRONG.join(",") });
 });
 
 Hooks.once("ready", () => {
     registerPurchases();
+    warnPrices();
     checkUnsettled().catch((error) => console.error(`${MODULE_ID} | checking purchases`, error));
     try {
         installTab();
