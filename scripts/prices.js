@@ -28,7 +28,7 @@ export const DEFAULT_STRONG = [
 ];
 
 export const cap = () => game.settings.get(MODULE_ID, "capLevel");
-export const prices = () => ({ ...DEFAULT_PRICES, ...(safeJSON(game.settings.get(MODULE_ID, "prices")) ?? {}) });
+export const prices = () => readPrices(game.settings.get(MODULE_ID, "prices")).prices;
 export const strongList = () =>
     new Set(
         String(game.settings.get(MODULE_ID, "strongList"))
@@ -37,12 +37,34 @@ export const strongList = () =>
             .filter(Boolean)
     );
 
-function safeJSON(text) {
+// The setting's text read: { prices, problems }. A price that can't be used keeps its default, and the problem says so.
+export function readPrices(text) {
+    const prices = { ...DEFAULT_PRICES };
+    const problems = [];
+    if (!String(text ?? "").trim()) return { prices, problems };
+    let given;
     try {
-        return text ? JSON.parse(text) : null;
+        given = JSON.parse(text);
     } catch {
-        return null;
+        return { prices, problems: ['it isn\'t valid JSON, so every price is the default. Write it like {"skill": 100, "general": 250}'] };
     }
+    if (!given || typeof given !== "object" || Array.isArray(given)) return { prices, problems: ['it isn\'t a list of names and prices, so every price is the default. Write it like {"skill": 100, "general": 250}'] };
+    for (const [key, value] of Object.entries(given)) {
+        if (!Object.hasOwn(DEFAULT_PRICES, key)) {
+            problems.push(`"${key}" isn't a price (use ${Object.keys(DEFAULT_PRICES).join(", ")})`);
+            continue;
+        }
+        const number = typeof value === "number" ? value : typeof value === "string" && value.trim() ? Number(value) : NaN;
+        if (Number.isFinite(number) && number >= 0) prices[key] = number;
+        else problems.push(`"${key}" must be a number, 0 or more, so it stays ${DEFAULT_PRICES[key]}`);
+    }
+    return { prices, problems };
+}
+
+// Tells a GM what's wrong with the setting (as it's saved, and at the start).
+export function warnPrices(text = game.settings.get(MODULE_ID, "prices")) {
+    const { problems } = readPrices(text);
+    if (problems.length && game.user?.isGM) ui.notifications.warn(`E7 Rules, Feat prices: ${problems.join("; ")}.`);
 }
 
 // The access band a feat of this level needs (null at or below the cap).
